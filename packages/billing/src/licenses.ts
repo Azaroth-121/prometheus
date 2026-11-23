@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNotNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import type { Database } from '@prometheus/database';
 import { adminAuditLogs, organizationMembers, organizationSubscriptions } from '@prometheus/database';
 import type { Queryable, Transaction } from './access';
@@ -41,12 +41,42 @@ export function parseLicenseQuantity(value: unknown, scope: 'individual' | 'orga
   return { ok: true, quantity: value };
 }
 
+/**
+ * What the organization page says when a license change from it is refused.
+ * The page receives only the key (in its URL) and looks the text up here, so
+ * a crafted link can't put words of its own on the page.
+ */
+export const LICENSE_ERROR_MESSAGES = {
+  notMember: 'That person is not a member of this organization.',
+  noLicensesPurchased: 'Buy licenses before assigning them.',
+  allInUse: 'All licenses are in use. Buy more or remove one first.',
+  nothingToMove: 'That member has no license to move.',
+  alreadyLicensed: 'That member already has a license.',
+  failed: "That license change didn't go through. Reload the page and try again.",
+} as const;
+
+export type LicenseErrorCode = keyof typeof LICENSE_ERROR_MESSAGES;
+
+/** The message for a key from LICENSE_ERROR_MESSAGES, or null for anything else. */
+export function licenseErrorMessage(code: unknown): string | null {
+  return typeof code === 'string' && Object.hasOwn(LICENSE_ERROR_MESSAGES, code)
+    ? LICENSE_ERROR_MESSAGES[code as LicenseErrorCode]
+    : null;
+}
+
 /** A rule a license change broke; the message is safe to show the admin. */
 export class LicenseError extends Error {
-  constructor(message: string) {
+  readonly code: LicenseErrorCode | null;
+
+  constructor(message: string, code: LicenseErrorCode | null = null) {
     super(message);
     this.name = 'LicenseError';
+    this.code = code;
   }
+}
+
+function licenseError(code: LicenseErrorCode): LicenseError {
+  return new LicenseError(LICENSE_ERROR_MESSAGES[code], code);
 }
 
 export interface LicenseSummary {
@@ -94,6 +124,46 @@ export async function getLicenseSummary(db: Queryable, organizationId: string): 
   };
 }
 
+/**
+ * The organization's subscription that Stripe is still billing, if any: a
+ * current active or trialing one, or one whose payment failed and that
+ * Stripe is still retrying (past_due, unpaid). Checkout refuses to start a
+ * second subscription while one exists, or the organization could end up
+ * paying for both once the failed payment goes through.
+ */
+export async function getOpenOrganizationSubscription(
+  db: Queryable,
+  organizationId: string
+): Promise<{ status: 'active' | 'trialing' | 'past_due' | 'unpaid'; providerSubscriptionId: string } | null> {
+  const [subscription] = await db
+    .select({
+      status: organizationSubscriptions.status,
+      providerSubscriptionId: organizationSubscriptions.providerSubscriptionId,
+    })
+    .from(organizationSubscriptions)
+    .where(
+      and(
+        eq(organizationSubscriptions.organizationId, organizationId),
+        or(
+          and(
+            inArray(organizationSubscriptions.status, ['active', 'trialing']),
+            gt(organizationSubscriptions.currentPeriodEnd, new Date())
+          ),
+          inArray(organizationSubscriptions.status, ['past_due', 'unpaid'])
+        )
+      )
+    )
+    .orderBy(desc(organizationSubscriptions.currentPeriodEnd))
+    .limit(1);
+
+  return subscription
+    ? {
+        status: subscription.status as 'active' | 'trialing' | 'past_due' | 'unpaid',
+        providerSubscriptionId: subscription.providerSubscriptionId,
+      }
+    : null;
+}
+
 export async function hasOrganizationLicense(db: Queryable, organizationId: string, userId: string): Promise<boolean> {
   const [member] = await db
     .select({ licenseAssignedAt: organizationMembers.licenseAssignedAt })
@@ -137,7 +207,7 @@ async function findMember(tx: Transaction, organizationId: string, memberId: str
     .from(organizationMembers)
     .where(and(eq(organizationMembers.id, memberId), eq(organizationMembers.organizationId, organizationId)))
     .limit(1);
-  if (!member) throw new LicenseError('That person is not a member of this organization.');
+  if (!member) throw licenseError('notMember');
   return member;
 }
 
@@ -149,11 +219,7 @@ export async function assignLicense(db: Database, input: LicenseChangeInput): Pr
 
     const summary = await getLicenseSummary(tx, input.organizationId);
     if (summary.available < 1) {
-      throw new LicenseError(
-        summary.purchased === 0
-          ? 'Buy licenses before assigning them.'
-          : 'All licenses are in use. Buy more or remove one first.'
-      );
+      throw licenseError(summary.purchased === 0 ? 'noLicensesPurchased' : 'allInUse');
     }
 
     await tx
@@ -205,8 +271,8 @@ export async function reassignLicense(
   await withLicenseLock(db, input.organizationId, async (tx) => {
     const from = await findMember(tx, input.organizationId, input.fromMemberId);
     const to = await findMember(tx, input.organizationId, input.toMemberId);
-    if (!from.licenseAssignedAt) throw new LicenseError('That member has no license to move.');
-    if (to.licenseAssignedAt) throw new LicenseError('That member already has a license.');
+    if (!from.licenseAssignedAt) throw licenseError('nothingToMove');
+    if (to.licenseAssignedAt) throw licenseError('alreadyLicensed');
 
     const now = new Date();
     await tx.update(organizationMembers).set({ licenseAssignedAt: null, updatedAt: now }).where(eq(organizationMembers.id, from.id));

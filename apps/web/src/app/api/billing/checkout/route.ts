@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { desc, eq } from 'drizzle-orm';
 import { getActiveOrganization, getCurrentProfile, requireOrganizationBillingManager } from '@prometheus/auth';
 import { organizationSubscriptions, plans, subscriptions } from '@prometheus/database';
-import { createCheckoutSession, createStripeClient, getLicenseSummary, parseLicenseQuantity } from '@prometheus/billing';
+import { createCheckoutSession, createStripeClient, getOpenOrganizationSubscription, parseLicenseQuantity } from '@prometheus/billing';
 import { auth } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { env } from '@/lib/env';
@@ -41,11 +41,17 @@ export async function POST(request: NextRequest) {
     }
 
     // A second checkout would start a second subscription with its own
-    // licenses, billing the organization twice.
-    const existing = await getLicenseSummary(db, activeOrganization.id);
-    if (existing.providerSubscriptionId) {
+    // licenses, billing the organization twice -- including while a failed
+    // payment on the first one is still being retried.
+    const existing = await getOpenOrganizationSubscription(db, activeOrganization.id);
+    if (existing) {
       return NextResponse.json(
-        { error: 'This organization already has a plan. Change its license count on the Billing page, or switch plans from Manage billing.' },
+        {
+          error:
+            existing.status === 'active' || existing.status === 'trialing'
+              ? 'This organization already has a plan. Change its license count on the Billing page, or switch plans from Manage billing.'
+              : "This organization's last payment didn't go through. Update the payment method in Manage billing instead of starting a new plan.",
+        },
         { status: 409 }
       );
     }

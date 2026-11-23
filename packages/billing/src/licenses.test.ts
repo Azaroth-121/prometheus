@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { ORGANIZATION_LICENSE_MAX, ORGANIZATION_LICENSE_MIN, parseLicenseQuantity } from './licenses';
+import {
+  LICENSE_ERROR_MESSAGES,
+  licenseErrorMessage,
+  ORGANIZATION_LICENSE_MAX,
+  ORGANIZATION_LICENSE_MIN,
+  parseLicenseQuantity,
+} from './licenses';
 
 describe('parseLicenseQuantity', () => {
   it('defaults to one license for individuals and the minimum for organizations', () => {
@@ -26,5 +32,17 @@ describe('parseLicenseQuantity', () => {
   it('only allows a single license on individual plans', () => {
     expect(parseLicenseQuantity(1, 'individual')).toEqual({ ok: true, quantity: 1 });
     expect(parseLicenseQuantity(5, 'individual').ok).toBe(false);
+  });
+});
+
+describe('licenseErrorMessage', () => {
+  it('returns the fixed message for a known key', () => {
+    expect(licenseErrorMessage('allInUse')).toBe(LICENSE_ERROR_MESSAGES.allInUse);
+  });
+
+  it('shows nothing for text a crafted link could carry', () => {
+    expect(licenseErrorMessage('Your account is locked. Call 555-0100.')).toBeNull();
+    expect(licenseErrorMessage('toString')).toBeNull();
+    expect(licenseErrorMessage(undefined)).toBeNull();
   });
 });
