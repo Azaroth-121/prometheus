@@ -3,7 +3,7 @@ import { and, desc, eq, gt, isNull } from 'drizzle-orm';
 import { auth } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { getActiveOrganization, getCurrentProfile, getUserOrganizations } from '@prometheus/auth';
-import { getCurrentPlanInfo, getLicenseSummary, getOrganizationMemberUsage, getUsageSummary } from '@prometheus/billing';
+import { getCurrentPlanInfo, getLicenseSummary, getOrganizationMemberUsage, getUsageSummary, licenseErrorMessage } from '@prometheus/billing';
 import {
   adminAuditLogs,
   organizationInvitations,
@@ -30,7 +30,13 @@ function roleLabel(role: string) {
   return role.charAt(0).toUpperCase() + role.slice(1);
 }
 
-export default async function OrganizationPage() {
+export default async function OrganizationPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ licenseError?: string | string[] }>;
+}) {
+  const { licenseError: licenseErrorCode } = await searchParams;
+  const licenseError = licenseErrorMessage(Array.isArray(licenseErrorCode) ? licenseErrorCode[0] : licenseErrorCode);
   const session = await auth();
   const profile = session?.user?.id ? await getCurrentProfile(db, session.user.id) : null;
   if (!profile) return null;
@@ -183,6 +189,12 @@ export default async function OrganizationPage() {
       {licenses.overBy > 0 && (
         <Card className="text-sm text-amber-400">
           {licenses.overBy} more {licenses.overBy === 1 ? 'member holds a license' : 'members hold licenses'} than the organization has purchased. Remove licenses below or buy more on the Billing page.
+        </Card>
+      )}
+
+      {licenseError && (
+        <Card role="alert" className="text-sm text-red-400">
+          {licenseError}
         </Card>
       )}
 
