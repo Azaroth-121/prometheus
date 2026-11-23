@@ -17,7 +17,15 @@ import {
   profiles,
   type Database,
 } from '@prometheus/database';
-import { assignLicense, getLicenseSummary, hasOrganizationLicense, LicenseError, reassignLicense, removeLicense } from './licenses';
+import {
+  assignLicense,
+  getLicenseSummary,
+  getOpenOrganizationSubscription,
+  hasOrganizationLicense,
+  LicenseError,
+  reassignLicense,
+  removeLicense,
+} from './licenses';
 import { getOrganizationMemberReport } from './member-report';
 
 /**
@@ -146,7 +154,9 @@ describe('organization license assignment', () => {
     const { organizationId, ownerId, members } = await seedOrganization(2, 1);
     await assignLicense(db, change(organizationId, ownerId, members[1]!.id));
 
-    await expect(assignLicense(db, change(organizationId, ownerId, members[2]!.id))).rejects.toThrow(LicenseError);
+    const refused = assignLicense(db, change(organizationId, ownerId, members[2]!.id));
+    await expect(refused).rejects.toThrow(LicenseError);
+    await expect(refused).rejects.toMatchObject({ code: 'allInUse' });
     expect((await getLicenseSummary(db, organizationId)).assigned).toBe(1);
   });
 
@@ -245,5 +255,36 @@ describe('organization license assignment', () => {
     expect(byMember.get(active!.id)?.lastActiveAt?.getTime()).toBeCloseTo(daysAgo(2).getTime(), -4);
     expect(byMember.get(active!.id)?.licenseAssignedAt).toBeInstanceOf(Date);
     expect(byMember.get(idle!.id)).toMatchObject({ lastActiveAt: null, licenseAssignedAt: null, requestsThisPeriod: 0 });
+  });
+
+  it('treats a subscription whose payment failed as still open, so checkout cannot start a second one', async () => {
+    const { organizationId } = await seedOrganization(0, 3);
+    const setStatus = (status: 'active' | 'past_due' | 'unpaid' | 'canceled' | 'incomplete_expired', periodEnd?: Date) =>
+      db
+        .update(organizationSubscriptions)
+        .set({ status, ...(periodEnd ? { currentPeriodEnd: periodEnd } : {}) })
+        .where(eq(organizationSubscriptions.organizationId, organizationId));
+
+    expect(await getOpenOrganizationSubscription(db, organizationId)).toMatchObject({ status: 'active' });
+
+    // Stripe is still retrying these, even after the period they were billing for has ended.
+    await setStatus('past_due', new Date(Date.now() - 24 * 60 * 60 * 1000));
+    expect(await getOpenOrganizationSubscription(db, organizationId)).toMatchObject({ status: 'past_due' });
+    expect((await getLicenseSummary(db, organizationId)).providerSubscriptionId).toBeNull();
+    await setStatus('unpaid');
+    expect(await getOpenOrganizationSubscription(db, organizationId)).toMatchObject({ status: 'unpaid' });
+
+    // Finished subscriptions, and an active row whose period ended without a renewal, don't block a new plan.
+    await setStatus('canceled');
+    expect(await getOpenOrganizationSubscription(db, organizationId)).toBeNull();
+    await setStatus('incomplete_expired');
+    expect(await getOpenOrganizationSubscription(db, organizationId)).toBeNull();
+    await setStatus('active');
+    expect(await getOpenOrganizationSubscription(db, organizationId)).toBeNull();
+  });
+
+  it('finds no open subscription for an organization that never subscribed', async () => {
+    const { organizationId } = await seedOrganization(1, null);
+    expect(await getOpenOrganizationSubscription(db, organizationId)).toBeNull();
   });
 });

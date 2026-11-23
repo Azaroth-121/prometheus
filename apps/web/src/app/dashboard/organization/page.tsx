@@ -12,6 +12,7 @@ import {
   getUsageSummary,
   isLicenseUnused,
   isMemberFilterActive,
+  licenseErrorMessage,
   memberFilterQuery,
   parseMemberFilter,
   UNUSED_LICENSE_DAYS,
@@ -44,6 +45,9 @@ export default async function OrganizationPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  const query = await searchParams;
+  const licenseErrorCode = query.licenseError;
+  const licenseError = licenseErrorMessage(Array.isArray(licenseErrorCode) ? licenseErrorCode[0] : licenseErrorCode);
   const session = await auth();
   const profile = session?.user?.id ? await getCurrentProfile(db, session.user.id) : null;
   if (!profile) return null;
@@ -126,7 +130,7 @@ export default async function OrganizationPage({
   const members = await getOrganizationMemberReport(db, activeOrganization.id, plan.periodStart);
   const unlicensedMembers = members.filter((member) => !member.licenseAssignedAt);
   const now = new Date();
-  const filter = parseMemberFilter(await searchParams);
+  const filter = parseMemberFilter(query);
   const filtering = isMemberFilterActive(filter);
   const shownMembers = filterMembers(members, filter, now);
   const unusedCount = members.filter((member) => isLicenseUnused(member, UNUSED_DAYS, now)).length;
@@ -186,6 +190,12 @@ export default async function OrganizationPage({
       {licenses.overBy > 0 && (
         <Card className="text-sm text-amber-400">
           {licenses.overBy} more {licenses.overBy === 1 ? 'member holds a license' : 'members hold licenses'} than the organization has purchased. Remove licenses below or buy more on the Billing page.
+        </Card>
+      )}
+
+      {licenseError && (
+        <Card role="alert" className="text-sm text-red-400">
+          {licenseError}
         </Card>
       )}
 
