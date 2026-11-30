@@ -77,7 +77,7 @@ Refused if the organization already has an open subscription (the C.1 rule). Mov
 - `customer.subscription.created/updated`: also store `billing_interval` and `collection_method`.
 - `invoice.overdue`: start the grace period and send the overdue email.
 - `invoice.paid`: clear the overdue banner.
-- `invoice.payment_failed` is unchanged; it doesn't fire for invoice billing because Stripe doesn't charge anything automatically.
+- `invoice.payment_failed` needs a change: today it sets the subscription to `past_due` straight away. Stripe never charges an invoice-billed customer automatically, but it still sends this event if the customer tries to pay the invoice online and the payment fails. For `send_invoice` subscriptions the handler must ignore it and leave the status to Stripe, so a failed attempt before the due date doesn't cut off access.
 
 ## Out of scope
 
