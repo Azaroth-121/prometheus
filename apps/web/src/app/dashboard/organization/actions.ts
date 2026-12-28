@@ -10,6 +10,7 @@ import {
   requireOrganizationManager,
   requireOrganizationMember,
 } from '@prometheus/auth';
+import { assignLicense, LicenseError, reassignLicense, removeLicense } from '@prometheus/billing';
 import {
   adminAuditLogs,
   organizationInvitations,
@@ -406,4 +407,78 @@ export async function revokeInvitationAction(formData: FormData) {
     });
   }
   revalidatePath('/dashboard/organization');
+}
+
+/**
+ * Runs a license change from the organization page. A rule it breaks (say,
+ * another admin took the last license after this page loaded) comes back as
+ * a message on the page instead of an error screen.
+ */
+async function runLicenseChange(change: () => Promise<void>) {
+  try {
+    await change();
+  } catch (error) {
+    if (error instanceof LicenseError) {
+      redirect(await organizationPageUrl(error.code ?? 'failed'));
+    }
+    throw error;
+  }
+  revalidatePath('/dashboard/organization');
+  redirect(await organizationPageUrl(null));
+}
+
+/**
+ * The organization page as the admin was viewing it (keeping filters and
+ * other query parameters), with the license error set or cleared. Only the
+ * query string is taken from the Referer, so this always stays on this page.
+ */
+async function organizationPageUrl(licenseError: string | null): Promise<string> {
+  const params = new URLSearchParams();
+  const referer = (await headers()).get('referer');
+  if (referer) {
+    try {
+      const url = new URL(referer);
+      if (url.pathname === '/dashboard/organization') {
+        url.searchParams.forEach((value, key) => {
+          if (key !== 'licenseError') params.append(key, value);
+        });
+      }
+    } catch {
+      // A malformed Referer just means we start from the plain page.
+    }
+  }
+  if (licenseError) params.set('licenseError', licenseError);
+  const query = params.toString();
+  return query ? `/dashboard/organization?${query}` : '/dashboard/organization';
+}
+
+export async function assignLicenseAction(formData: FormData) {
+  const actor = await requireActor();
+  const organizationId = String(formData.get('organizationId') ?? '');
+  const memberId = String(formData.get('memberId') ?? '');
+  await requireOrganizationManager(db, actor.id, organizationId);
+  await runLicenseChange(async () => {
+    await assignLicense(db, { organizationId, memberId, actorId: actor.id, ipAddress: await requestIp() });
+  });
+}
+
+export async function removeLicenseAction(formData: FormData) {
+  const actor = await requireActor();
+  const organizationId = String(formData.get('organizationId') ?? '');
+  const memberId = String(formData.get('memberId') ?? '');
+  await requireOrganizationManager(db, actor.id, organizationId);
+  await runLicenseChange(async () => {
+    await removeLicense(db, { organizationId, memberId, actorId: actor.id, ipAddress: await requestIp() });
+  });
+}
+
+export async function reassignLicenseAction(formData: FormData) {
+  const actor = await requireActor();
+  const organizationId = String(formData.get('organizationId') ?? '');
+  const fromMemberId = String(formData.get('memberId') ?? '');
+  const toMemberId = String(formData.get('toMemberId') ?? '');
+  await requireOrganizationManager(db, actor.id, organizationId);
+  await runLicenseChange(async () => {
+    await reassignLicense(db, { organizationId, fromMemberId, toMemberId, actorId: actor.id, ipAddress: await requestIp() });
+  });
 }
